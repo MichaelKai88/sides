@@ -23,7 +23,7 @@ name: keepalive
 
 on:
   schedule:
-    - cron: '7 */3 * * *'     # every 3 hours. 8 slots a day, so delayed or dropped runs are survivable.
+    - cron: '*/5 * * * *'      # TEMPORARY: alarm test in progress, reverts to '7 */3 * * *'
   workflow_dispatch:
 
 permissions:
@@ -31,7 +31,7 @@ permissions:
   issues: write               # the alarm below
 
 env:
-  PROJECT: goyuyxbzllrqkwicknro
+  PROJECT: keepalive-alarm-test-invalid
   SUPA_KEY: sb_publishable_w05D5w7A2pa7Y2jp26CCMw_LkIvIyXV
 
 jobs:
