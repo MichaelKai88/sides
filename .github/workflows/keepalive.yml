@@ -1,55 +1,117 @@
-# Supabase on the free plan pauses any project that goes ~7 days without a real
-# database query. A paused project does not lose data, but restoring it needs a
-# GitHub sign-in to the Supabase dashboard and several minutes of waiting - not
-# something to discover on an iPad before a self-tape.
+# Keeps the free-tier Supabase project from being paused for inactivity.
 #
-# This runs a genuine query every day: sync_pull with a code that matches no row.
-# It reads, returns [], writes nothing. The publishable key below is the same one
-# that already ships inside index.html in this public repo, so it is not a secret
-# and does not belong in Actions secrets.
+# History this file is built from, because both lessons cost real downtime:
+#
+# 1. One query a day is NOT "sufficient activity". The first version of this
+#    workflow pinged once daily and got HTTP 200 every time from 3 Sep to 4 Oct -
+#    and Supabase still sent "going to be paused" warnings on 11, 18 and 25 Sep
+#    and paused the project on 6 Oct. Their docs say "a few user requests to the
+#    database each day" is enough; one evidently sits under the threshold. So this
+#    runs every three hours and makes several queries each time.
+#
+# 2. The thing that keeps the schedule alive must not sit downstream of the ping.
+#    The ping used to `exit 1` on a bad response, with the 45-day repo-nudge as a
+#    later step in the same job. Once the project was paused the ping failed every
+#    day, so the nudge never ran, so no commit landed, so GitHub disabled the
+#    schedule after 60 days of repo inactivity - a 23-day blackout from 2 to 25
+#    Nov in which nothing pinged and nothing complained. The nudge is now its own
+#    job and cannot be blocked by a failing ping.
+#
+# The key below is the publishable one that already ships in index.html in this
+# public repo. It is not a secret and does not belong in Actions secrets.
 name: keepalive
 
 on:
   schedule:
-    - cron: '0 12 * * *'      # daily, 12:00 UTC. Seven runs may be missed before a pause.
+    - cron: '7 */3 * * *'     # every 3 hours. 8 slots a day, so delayed or dropped runs are survivable.
   workflow_dispatch:
 
 permissions:
-  contents: write             # only for the 60-day commit below
+  contents: write             # the nudge commit
+  issues: write               # the alarm below
+
+env:
+  PROJECT: goyuyxbzllrqkwicknro
+  SUPA_KEY: sb_publishable_w05D5w7A2pa7Y2jp26CCMw_LkIvIyXV
 
 jobs:
-  ping:
+  # Deliberately first and deliberately separate: this job is what stops GitHub
+  # disabling the schedule, so it must run even when the project is unreachable.
+  nudge:
     runs-on: ubuntu-latest
     steps:
-      - name: Query the database
-        run: |
-          code=$(curl -sS -o /tmp/body -w '%{http_code}' \
-            -X POST 'https://goyuyxbzllrqkwicknro.supabase.co/rest/v1/rpc/sync_pull' \
-            -H 'apikey: sb_publishable_w05D5w7A2pa7Y2jp26CCMw_LkIvIyXV' \
-            -H 'Authorization: Bearer sb_publishable_w05D5w7A2pa7Y2jp26CCMw_LkIvIyXV' \
-            -H 'Content-Type: application/json' \
-            -d '{"p_code":"keepalive-noop"}')
-          echo "HTTP $code"; cat /tmp/body; echo
-          # A paused or resuming project answers 540/544, and a database that is up
-          # but has lost its schema cache answers 404 PGRST202. Fail on anything but
-          # 200 so the failure mail arrives while there is still time to act.
-          [ "$code" = "200" ] || { echo "::error::Supabase did not answer 200 - project may be paused"; exit 1; }
-
-      # GitHub disables scheduled workflows in a public repo after 60 days with no
-      # new commit; workflow runs themselves do not count. This pushes an empty
-      # commit only once the repo has been quiet for 45 days, so it stays silent
-      # through any period of actual work.
-      - name: Keep the schedule itself alive
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with: { fetch-depth: 0 }
-      - name: Nudge the repo if it has been quiet 45 days
+      - name: Commit if the repo has been quiet 40 days
         run: |
-          last=$(git log -1 --format=%ct)
-          age=$(( ( $(date +%s) - last ) / 86400 ))
-          echo "last commit was $age days ago"
-          if [ "$age" -ge 45 ]; then
+          age=$(( ( $(date +%s) - $(git log -1 --format=%ct) ) / 86400 ))
+          echo "last commit was $age days ago (GitHub disables the schedule at 60)"
+          if [ "$age" -ge 40 ]; then
             git config user.name  'github-actions[bot]'
             git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
             git commit --allow-empty -m 'Keep the scheduled keepalive workflow enabled'
             git push
           fi
+
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Query the database a few times
+        id: ping
+        run: |
+          ok=0; fail=0; last=''
+          for i in 1 2 3; do
+            : > /tmp/body
+            # Steps run under `bash -e`, and curl exits non-zero when it cannot even
+            # resolve the host - which is exactly the paused case. Without the `||`
+            # guard the step would die here and never record the failure, so the
+            # alarm below would never fire.
+            code=$(curl -sS -m 30 -o /tmp/body -w '%{http_code}' \
+              -X POST "https://${PROJECT}.supabase.co/rest/v1/rpc/sync_pull" \
+              -H "apikey: ${SUPA_KEY}" \
+              -H "Authorization: Bearer ${SUPA_KEY}" \
+              -H 'Content-Type: application/json' \
+              -d '{"p_code":"keepalive-noop"}') || code=000
+            echo "query $i -> HTTP $code $(head -c 200 /tmp/body)"
+            if [ "$code" = "200" ]; then ok=$((ok+1)); else fail=$((fail+1)); last="$code"; fi
+            sleep 5
+          done
+          echo "ok=$ok fail=$fail"
+          # A paused project has no DNS record at all, so curl cannot resolve it and
+          # reports 000. 540/544 is a project mid-restore; 404 PGRST202 is a database
+          # that is up but has not rebuilt its schema cache yet. None of them are fine.
+          if [ "$ok" -eq 0 ]; then
+            echo "status=down" >> "$GITHUB_OUTPUT"
+            echo "::error::Supabase unreachable (last code $last) - the project is probably paused"
+            exit 1
+          fi
+
+      - name: Raise an issue if it is down
+        if: always() && steps.ping.outputs.status == 'down'
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          # One open issue, not one per run: 29 identical failure mails went unread
+          # in October, which is how a four-week outage went unnoticed.
+          open=$(gh issue list --state open --search 'Sides sync is down in:title' --json number -q '.[].number')
+          if [ -n "$open" ]; then echo "already open: $open"; exit 0; fi
+          cat > /tmp/body.md <<EOF
+          The keepalive ping cannot reach \`${PROJECT}.supabase.co\`.
+
+          A paused project stops resolving in DNS, so this almost always means the
+          project was paused for inactivity. Unpause it here, signing in with GitHub:
+          https://supabase.com/dashboard/project/${PROJECT}
+
+          Sides itself keeps working meanwhile. Scripts and generated audio are local,
+          so only cross-device sync and fetching a clip made on another device break.
+
+          This issue closes itself when the ping succeeds again.
+          EOF
+          gh issue create --title 'Sides sync is down - Supabase project needs unpausing' --body-file /tmp/body.md
+
+      - name: Close the issue once it is back
+        if: success()
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          for n in $(gh issue list --state open --search 'Sides sync is down in:title' --json number -q '.[].number'); do
+            gh issue close "$n" --comment 'Ping succeeded again - sync is back.'
+          done
