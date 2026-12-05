@@ -35,7 +35,8 @@ env:
   # on purpose, so without this every gh call dies with "not a git repository"
   # and the alarm never fires. Found by deliberately breaking the ping.
   GH_REPO: ${{ github.repository }}
-  PROJECT: goyuyxbzllrqkwicknro
+  TITLE: 'Sides sync is down - Supabase project needs unpausing'
+  PROJECT: keepalive-alarm-test-invalid
   SUPA_KEY: sb_publishable_w05D5w7A2pa7Y2jp26CCMw_LkIvIyXV
 
 jobs:
@@ -96,8 +97,12 @@ jobs:
         run: |
           # One open issue, not one per run: 29 identical failure mails went unread
           # in October, which is how a four-week outage went unnoticed.
-          open=$(gh issue list --state open --search 'Sides sync is down in:title' --json number -q '.[].number')
-          if [ -n "$open" ]; then echo "already open: $open"; exit 0; fi
+          # --search goes through GitHub's search index, which is eventually
+          # consistent: a just-filed issue may not be findable yet, and the dedupe
+          # would then file another. Listing open issues and matching the title
+          # locally has no such lag.
+          open=$(gh issue list --state open --limit 100 --json number,title -q ".[] | select(.title == \"$TITLE\") | .number")
+          if [ -n "$open" ]; then echo "already open: #$open - not filing another"; exit 0; fi
           cat > /tmp/body.md <<EOF
           The keepalive ping cannot reach \`${PROJECT}.supabase.co\`.
 
@@ -110,12 +115,12 @@ jobs:
 
           This issue closes itself when the ping succeeds again.
           EOF
-          gh issue create --title 'Sides sync is down - Supabase project needs unpausing' --body-file /tmp/body.md
+          gh issue create --title "$TITLE" --body-file /tmp/body.md
 
       - name: Close the issue once it is back
         if: success()
         env: { GH_TOKEN: '${{ github.token }}' }
         run: |
-          for n in $(gh issue list --state open --search 'Sides sync is down in:title' --json number -q '.[].number'); do
+          for n in $(gh issue list --state open --limit 100 --json number,title -q ".[] | select(.title == \"$TITLE\") | .number"); do
             gh issue close "$n" --comment 'Ping succeeded again - sync is back.'
           done
