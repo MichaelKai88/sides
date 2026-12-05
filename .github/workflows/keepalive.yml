@@ -36,7 +36,7 @@ env:
   # and the alarm never fires. Found by deliberately breaking the ping.
   GH_REPO: ${{ github.repository }}
   TITLE: 'Sides sync is down - Supabase project needs unpausing'
-  PROJECT: keepalive-alarm-test-invalid
+  PROJECT: goyuyxbzllrqkwicknro
   SUPA_KEY: sb_publishable_w05D5w7A2pa7Y2jp26CCMw_LkIvIyXV
 
 jobs:
