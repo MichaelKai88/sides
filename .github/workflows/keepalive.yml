@@ -31,6 +31,10 @@ permissions:
   issues: write               # the alarm below
 
 env:
+  # gh infers the repo from the git remote, and the ping job has no checkout
+  # on purpose, so without this every gh call dies with "not a git repository"
+  # and the alarm never fires. Found by deliberately breaking the ping.
+  GH_REPO: ${{ github.repository }}
   PROJECT: keepalive-alarm-test-invalid
   SUPA_KEY: sb_publishable_w05D5w7A2pa7Y2jp26CCMw_LkIvIyXV
 
